@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cronlens — cron 表达式翻译与下次运行计算</title>
+<meta name="description" content="把 cron 表达式翻译成人话，并算出接下来几次运行时间。纯前端，零依赖。">
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --text: #1c1c1a; --muted: #6b6b66;
+    --border: #e2e2dc; --accent: #2563eb; --error: #b91c1c;
+    --code-bg: #f0f0ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --card: #1f1f24; --text: #ececea; --muted: #9a9a94;
+      --border: #33333a; --accent: #60a5fa; --error: #f87171;
+      --code-bg: #2a2a30;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.6;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 32px; margin: 0 0 4px; }
+  h1 .lens { color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 20px; margin-bottom: 16px;
+  }
+  label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+  input[type="text"] {
+    width: 100%; font-size: 20px; padding: 12px 14px;
+    font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    color: var(--text); background: var(--code-bg);
+    border: 1px solid var(--border); border-radius: 8px; outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--accent); }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .presets button {
+    font: inherit; font-size: 14px; cursor: pointer;
+    padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+  }
+  .presets button:hover { border-color: var(--accent); color: var(--accent); }
+  .desc { font-size: 22px; font-weight: 600; margin: 0; }
+  .error { color: var(--error); margin: 0; font-family: ui-monospace, Consolas, monospace; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  td.time { font-family: ui-monospace, Consolas, monospace; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  code {
+    font-family: ui-monospace, Consolas, monospace; font-size: 0.92em;
+    background: var(--code-bg); padding: 1px 6px; border-radius: 4px;
+  }
+  footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 32px; }
+  footer a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>cron<span class="lens">lens</span></h1>
+  <p class="sub">把 cron 表达式翻译成人话，并算出接下来几次运行时间。输入即时更新，全部计算在本页完成。</p>
+
+  <section class="card">
+    <label for="expr">cron 表达式（分 时 日 月 周）</label>
+    <input type="text" id="expr" value="*/15 9-17 * * 1-5" spellcheck="false" autocomplete="off">
+    <div class="presets" id="presets"></div>
+    <p class="hint">支持 <code>*</code> <code>*/n</code> <code>a-b</code> <code>a-b/n</code> 逗号列表、
+      月份名 <code>JAN</code>–<code>DEC</code>、星期名 <code>MON</code>–<code>SUN</code>，
+      以及 <code>@daily</code> 等别名。</p>
+  </section>
+
+  <section class="card">
+    <p class="desc" id="desc"></p>
+    <p class="error" id="error" hidden></p>
+  </section>
+
+  <section class="card">
+    <label>接下来 10 次运行（以当前时间为起点）</label>
+    <table>
+      <thead><tr><th>#</th><th>时间</th><th>星期</th></tr></thead>
+      <tbody id="runs"></tbody>
+    </table>
+    <p class="hint" id="now"></p>
+  </section>
+
+  <footer>
+    cronlens · MIT © manwcismo ·
+    <a href="https://github.com/manwcismo/cronlens">GitHub</a>
+  </footer>
+</main>
+
+<script>
+"use strict";
+
+/* ---- 解析（与 Python 版 cronlens/core.py 同等逻辑） ---- */
+
+const ALIASES = {
+  "@hourly": "0 * * * *",
+  "@daily": "0 0 * * *",
+  "@midnight": "0 0 * * *",
+  "@weekly": "0 0 * * 0",
+  "@monthly": "0 0 1 * *",
+  "@yearly": "0 0 1 1 *",
+  "@annually": "0 0 1 1 *",
+};
+const MONTH_NAMES = {JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+const WEEKDAY_NAMES = {SUN:0,MON:1,TUE:2,WED:3,THU:4,FRI:5,SAT:6};
+// [字段名, 最小值, 最大值, 名称表]
+const FIELD_SPECS = [
+  ["minute（分）", 0, 59, null],
+  ["hour（时）", 0, 23, null],
+  ["day-of-month（日）", 1, 31, null],
+  ["month（月）", 1, 12, MONTH_NAMES],
+  ["day-of-week（周）", 0, 7, WEEKDAY_NAMES],
+];
+
+function parseItem(item, name, lo, hi, fieldText) {
+  const fail = (reason) => new Error(`invalid ${name} field '${fieldText}': ${reason}`);
+  const slash = item.indexOf("/");
+  const base = slash === -1 ? item : item.slice(0, slash);
+  let step = 1;
+  if (slash !== -1) {
+    const stepText = item.slice(slash + 1);
+    if (!/^\d+$/.test(stepText)) throw fail(`step '${stepText}' is not a positive integer`);
+    step = parseInt(stepText, 10);
+    if (step === 0) throw fail("step must not be 0");
+  }
+  let start, end;
+  if (base === "*") {
+    start = lo; end = hi;
+  } else if (base.includes("-")) {
+    const [a, b] = base.split("-");
+    if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) throw fail(`malformed range '${base}'`);
+    start = parseInt(a, 10); end = parseInt(b, 10);
+    if (start > end) throw fail(`range '${base}' starts after it ends (wrap-around ranges are not supported; use a list)`);
+  } else if (/^\d+$/.test(base)) {
+    start = parseInt(base, 10);
+    end = slash === -1 ? start : hi; // a/n 是 a-max/n 的简写
+  } else {
+    throw fail(`malformed value '${item}'`);
+  }
+  for (const v of [start, end]) {
+    if (v < lo || v > hi) throw fail(`value ${v} out of range ${lo}-${hi}`);
+  }
+  const values = new Set();
+  for (let v = start; v <= end; v += step) values.add(v);
+  return values;
+}
+
+function parseField(text, spec) {
+  const [name, lo, hi, names] = spec;
+  let expanded = text;
+  if (names) {
+    expanded = text.replace(/[A-Za-z]+/g, (match) => {
+      const key = match.toUpperCase();
+      if (!(key in names)) throw new Error(`invalid ${name} field '${text}': unknown name '${key}'`);
+      return String(names[key]);
+    });
+  }
+  const values = new Set();
+  for (const item of expanded.split(",")) {
+    if (!item) throw new Error(`invalid ${name} field '${text}': empty item in list`);
+    for (const v of parseItem(item, name, lo, hi, text)) values.add(v);
+  }
+  return values;
+}
+
+function parseCron(expression) {
+  const text = expression.trim();
+  if (!text) throw new Error("empty cron expression");
+  let fields;
+  if (text.startsWith("@")) {
+    const expanded = ALIASES[text.toLowerCase()];
+    if (!expanded) {
+      throw new Error(`unsupported alias '${text}'; supported aliases: ${Object.keys(ALIASES).sort().join(", ")}`);
+    }
+    fields = expanded.split(/\s+/);
+  } else {
+    fields = text.split(/\s+/);
+    if (fields.length !== 5) {
+      throw new Error(`expected 5 fields (minute hour day-of-month month day-of-week), got ${fields.length}: '${expression}'`);
+    }
+  }
+  const [minutes, hours, dom, months, dowRaw] =
+    fields.map((f, i) => parseField(f, FIELD_SPECS[i]));
+  const dow = new Set([...dowRaw].map((d) => (d === 7 ? 0 : d))); // 周日 7 -> 0
+  return { minutes, hours, dom, months, dow };
+}
+
+/* ---- 下次运行时间（逐字段跳步，不逐分钟扫描） ---- */
+
+function isFull(set, lo, hi) {
+  if (set.size !== hi - lo + 1) return false;
+  for (let v = lo; v <= hi; v++) if (!set.has(v)) return false;
+  return true;
+}
+
+function dayMatches(expr, date) {
+  const domRestricted = !isFull(expr.dom, 1, 31);
+  const dowRestricted = !isFull(expr.dow, 0, 6);
+  const domOk = expr.dom.has(date.getDate());
+  const dowOk = expr.dow.has(date.getDay()); // JS: 0=周日，与 cron 一致
+  if (domRestricted && dowRestricted) return domOk || dowOk; // OR 语义
+  if (domRestricted) return domOk;
+  if (dowRestricted) return dowOk;
+  return true;
+}
+
+function nextRuns(expr, start, count) {
+  let cand = new Date(start.getFullYear(), start.getMonth(), start.getDate(),
+                      start.getHours(), start.getMinutes() + 1, 0, 0);
+  let deadlineYear = start.getFullYear() + 10;
+  const sortedMinutes = [...expr.minutes].sort((a, b) => a - b);
+  const sortedHours = [...expr.hours].sort((a, b) => a - b);
+  const results = [];
+  while (results.length < count) {
+    if (cand.getFullYear() > deadlineYear) {
+      throw new Error("no run time found within 10 years; the expression may be impossible (e.g. February 30)");
+    }
+    const y = cand.getFullYear(), mo = cand.getMonth(), d = cand.getDate();
+    if (!expr.months.has(mo + 1)) {
+      cand = new Date(y, mo + 1, 1, 0, 0);
+    } else if (!dayMatches(expr, cand)) {
+      cand = new Date(y, mo, d + 1, 0, 0);
+    } else if (!expr.hours.has(cand.getHours())) {
+      const later = sortedHours.find((h) => h > cand.getHours());
+      cand = later === undefined ? new Date(y, mo, d + 1, 0, 0)
+                                 : new Date(y, mo, d, later, 0);
+    } else if (!expr.minutes.has(cand.getMinutes())) {
+      const later = sortedMinutes.find((m) => m > cand.getMinutes());
+      cand = later === undefined
+        ? new Date(y, mo, d, cand.getHours() + 1, 0)
+        : new Date(y, mo, d, cand.getHours(), later);
+    } else {
+      results.push(cand);
+      cand = new Date(cand.getTime() + 60000);
+      deadlineYear = cand.getFullYear() + 10; // 上限按每段间隔算
+    }
+  }
+  return results;
+}
+
+/* ---- 中文翻译 ---- */
+
+const ZH_WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
+
+function sorted(set) { return [...set].sort((a, b) => a - b); }
+function isRange(set) {
+  const a = sorted(set);
+  return a.length > 1 && a.every((v, i) => v === a[0] + i);
+}
+function stepOf(set, lo) {
+  const a = sorted(set);
+  if (a.length < 2 || a[0] !== lo) return null;
+  const step = a[1] - a[0];
+  if (step <= 1) return null;
+  return a.every((v, i) => v === lo + i * step) ? step : null;
+}
+function pad(n) { return String(n).padStart(2, "0"); }
+
+function weekdayPhrase(dow) {
+  const a = sorted(dow);
+  if (isRange(dow)) return `周${ZH_WEEKDAYS[a[0]]}至周${ZH_WEEKDAYS[a[a.length - 1]]}`;
+  const display = a.filter((d) => d !== 0).concat(dow.has(0) ? [0] : []);
+  return display.map((d) => `周${ZH_WEEKDAYS[d]}`).join("、");
+}
+function monthPhrase(months) {
+  const a = sorted(months);
+  if (isRange(months)) return `${a[0]}–${a[a.length - 1]} 月`;
+  return a.map((m) => `${m} 月`).join("、");
+}
+function domPhrase(dom) {
+  const a = sorted(dom);
+  if (isRange(dom)) return `${a[0]}–${a[a.length - 1]} 日`;
+  return a.map((d) => `${d} 日`).join("、");
+}
+
+function datePhrase(expr) {
+  const domFull = isFull(expr.dom, 1, 31);
+  const dowFull = isFull(expr.dow, 0, 6);
+  const monthFull = isFull(expr.months, 1, 12);
+  if (domFull && dowFull && monthFull) return "每天";
+  if (!domFull && !dowFull) {
+    const base = `每月 ${domPhrase(expr.dom)}或每${weekdayPhrase(expr.dow)}（满足其一即可）`;
+    return monthFull ? base : `每年 ${monthPhrase(expr.months)}的${base}`;
+  }
+  if (!dowFull) {
+    return monthFull ? `每${weekdayPhrase(expr.dow)}`
+                     : `每年 ${monthPhrase(expr.months)}的每${weekdayPhrase(expr.dow)}`;
+  }
+  if (!domFull) {
+    return monthFull ? `每月 ${domPhrase(expr.dom)}`
+                     : `每年 ${monthPhrase(expr.months)} ${domPhrase(expr.dom)}`;
+  }
+  return `每年 ${monthPhrase(expr.months)}每天`;
+}
+
+function describeZh(expr) {
+  const date = datePhrase(expr);
+  const daily = date === "每天";
+  const minuteFull = isFull(expr.minutes, 0, 59);
+  const hourFull = isFull(expr.hours, 0, 23);
+  const minuteStep = stepOf(expr.minutes, 0);
+  const hourStep = stepOf(expr.hours, 0);
+
+  if (hourFull && (minuteFull || minuteStep)) {
+    const core = minuteFull ? "每分钟" : `每 ${minuteStep} 分钟`;
+    return daily ? core : `${date}，${core}`;
+  }
+  if (expr.minutes.size === 1 && hourStep) {
+    const core = `每 ${hourStep} 小时（在第 ${[...expr.minutes][0]} 分钟）`;
+    return daily ? core : `${date}，${core}`;
+  }
+  if (expr.minutes.size === 1 && hourFull) {
+    const core = `每小时的第 ${[...expr.minutes][0]} 分钟`;
+    return daily ? core : `${date}，${core}`;
+  }
+  if (!hourFull && (minuteStep || minuteFull)) {
+    const freq = minuteFull ? "每分钟" : `每 ${minuteStep} 分钟`;
+    const hs = sorted(expr.hours);
+    let span;
+    if (isRange(expr.hours)) span = `${pad(hs[0])}:00–${pad(hs[hs.length - 1])}:59`;
+    else if (hs.length === 1) span = `${pad(hs[0])}:00–${pad(hs[0])}:59`;
+    else span = hs.map((h) => `${h} 点`).join("、");
+    return `${date} ${span}，${freq}`;
+  }
+  if (expr.hours.size * expr.minutes.size <= 12) {
+    const times = [];
+    for (const h of sorted(expr.hours))
+      for (const m of sorted(expr.minutes)) times.push(`${pad(h)}:${pad(m)}`);
+    return `${date} ${times.join("、")}`;
+  }
+  const fieldDesc = (set, lo, hi, unit) => {
+    const a = sorted(set);
+    const step = stepOf(set, lo);
+    if (isFull(set, lo, hi)) return `每${unit}`;
+    if (step) return `每 ${step} ${unit}`;
+    if (isRange(set)) return `${unit} ${a[0]}–${a[a.length - 1]}`;
+    return `${unit}为 ${a.join("、")}`;
+  };
+  return `${date}，${fieldDesc(expr.hours, 0, 23, "小时")}，${fieldDesc(expr.minutes, 0, 59, "分钟")}时运行`;
+}
+
+/* ---- 页面交互 ---- */
+
+const PRESETS = [
+  ["工作日每 15 分钟", "*/15 9-17 * * 1-5"],
+  ["每天 09:00", "0 9 * * *"],
+  ["工作日 08:30", "30 8 * * MON-FRI"],
+  ["每月 1 日零点", "0 0 1 * *"],
+  ["@daily", "@daily"],
+  ["闰年 2 月 29 日", "0 0 29 2 *"],
+];
+
+const input = document.getElementById("expr");
+const descEl = document.getElementById("desc");
+const errorEl = document.getElementById("error");
+const runsEl = document.getElementById("runs");
+const nowEl = document.getElementById("now");
+
+const presetsEl = document.getElementById("presets");
+for (const [label, value] of PRESETS) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = label;
+  btn.title = value;
+  btn.addEventListener("click", () => { input.value = value; update(); });
+  presetsEl.appendChild(btn);
+}
+
+function formatDate(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+         `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function update() {
+  const now = new Date();
+  nowEl.textContent = `当前时间：${formatDate(now)}:${pad(now.getSeconds())}`;
+  runsEl.replaceChildren();
+  try {
+    const expr = parseCron(input.value);
+    descEl.textContent = describeZh(expr);
+    descEl.hidden = false;
+    errorEl.hidden = true;
+    const runs = nextRuns(expr, now, 10);
+    runs.forEach((run, i) => {
+      const tr = document.createElement("tr");
+      const idx = document.createElement("td"); idx.textContent = i + 1;
+      const time = document.createElement("td");
+      time.className = "time"; time.textContent = formatDate(run);
+      const dow = document.createElement("td");
+      dow.textContent = `周${ZH_WEEKDAYS[run.getDay()]}`;
+      tr.append(idx, time, dow);
+      runsEl.appendChild(tr);
+    });
+  } catch (err) {
+    descEl.hidden = true;
+    errorEl.hidden = false;
+    errorEl.textContent = `⚠ ${err.message}`;
+  }
+}
+
+input.addEventListener("input", update);
+update();
+setInterval(update, 30000); // 每 30 秒刷新一次“接下来”
+</script>
+</body>
+</html>
