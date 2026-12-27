@@ -61,6 +61,17 @@ class TestDescribeZh(unittest.TestCase):
         self.assertIn("周一", text)
         self.assertIn("满足其一", text)
 
+    def test_truncated_step_is_not_every_n(self):
+        # 0-30/15 fires at :00/:15/:30 only — not "every 15 minutes".
+        text = describe("0-30/15 * * * *", "zh")
+        self.assertNotIn("每 15 分钟", text)
+        self.assertIn("30", text)
+        # 0-12/6 hours fires at 00/06/12 only.
+        self.assertEqual(
+            describe("0 0-12/6 * * *", "zh"),
+            "每天 00:00、06:00、12:00",
+        )
+
     def test_complex_combination_is_readable(self):
         text = describe("5,10,15,20,25 1,2,3,4,5,6 * * *", "zh")
         self.assertTrue(text)
@@ -96,6 +107,10 @@ class TestDescribeEn(unittest.TestCase):
             describe("*/15 9-17 * * 1-5", "en"),
             "Every 15 minutes, 09:00–17:59, every Monday through Friday",
         )
+
+    def test_truncated_step_is_not_every_n(self):
+        text = describe("0-30/15 * * * *", "en")
+        self.assertNotIn("every 15 minutes", text.lower())
 
     def test_bad_language(self):
         with self.assertRaises(CronError):

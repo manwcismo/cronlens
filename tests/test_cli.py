@@ -61,6 +61,19 @@ class TestCli(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("error", result.stderr)
 
+    def test_impossible_expression_still_described(self):
+        result = run_cli(
+            "0 0 30 2 *", "--from", "2026-01-01T00:00:00"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 月 30 日", result.stdout)
+        self.assertIn("error", result.stderr)
+
+    def test_version(self):
+        result = run_cli("--version")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("cronlens", result.stdout)
+
     def test_bad_from_time(self):
         result = run_cli("0 9 * * *", "--from", "yesterday-ish")
         self.assertEqual(result.returncode, 1)

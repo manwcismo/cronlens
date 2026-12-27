@@ -76,6 +76,11 @@ _FIELD_SPECS = (
 _SEARCH_YEARS = 10
 
 
+def _short(text: str, limit: int = 60) -> str:
+    """Truncate user input echoed in error messages."""
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def _parse_field(text: str, spec) -> frozenset:
     name, lo, hi, names = spec
     original = text
@@ -85,7 +90,8 @@ def _parse_field(text: str, spec) -> frozenset:
             key = match.group(0).upper()
             if key not in names:
                 raise CronError(
-                    f"invalid {name} field {original!r}: unknown name {key!r}"
+                    f"invalid {name} field {_short(original)!r}: "
+                    f"unknown name {_short(key)!r}"
                 )
             return str(names[key])
 
@@ -98,24 +104,33 @@ def _parse_field(text: str, spec) -> frozenset:
     for item in text.split(","):
         if not item:
             raise CronError(
-                f"invalid {name} field {original!r}: empty item in list"
+                f"invalid {name} field {_short(original)!r}: "
+                "empty item in list"
             )
         values.update(_parse_item(item, name, lo, hi, original))
     if not values:
-        raise CronError(f"invalid {name} field {original!r}: no values")
+        raise CronError(
+            f"invalid {name} field {_short(original)!r}: no values"
+        )
     return frozenset(values)
 
 
 def _parse_item(item: str, name: str, lo: int, hi: int, field_text: str) -> set:
     def fail(reason: str) -> CronError:
-        return CronError(f"invalid {name} field {field_text!r}: {reason}")
+        return CronError(
+            f"invalid {name} field {_short(field_text)!r}: {reason}"
+        )
 
     base, slash, step_text = item.partition("/")
     step = 1
     if slash:
         if not step_text.isdigit():
-            raise fail(f"step {step_text!r} is not a positive integer")
-        step = int(step_text)
+            raise fail(
+                f"step {_short(step_text)!r} is not a positive integer"
+            )
+        # A step with thousands of digits is just "huge" (only the
+        # first value matches); int() would raise past the digit limit.
+        step = int(step_text) if len(step_text) <= 9 else 10**9
         if step == 0:
             raise fail("step must not be 0")
 
@@ -124,19 +139,23 @@ def _parse_item(item: str, name: str, lo: int, hi: int, field_text: str) -> set:
     elif "-" in base:
         start_text, _, end_text = base.partition("-")
         if not (start_text.isdigit() and end_text.isdigit()):
-            raise fail(f"malformed range {base!r}")
+            raise fail(f"malformed range {_short(base)!r}")
+        if len(start_text) > 9 or len(end_text) > 9:
+            raise fail(f"value in range {_short(base)!r} out of range {lo}-{hi}")
         start, end = int(start_text), int(end_text)
         if start > end:
             raise fail(
-                f"range {base!r} starts after it ends "
+                f"range {_short(base)!r} starts after it ends "
                 "(wrap-around ranges are not supported; use a list)"
             )
     elif base.isdigit():
+        if len(base) > 9:
+            raise fail(f"value out of range {lo}-{hi}")
         start = int(base)
         # "a/n" means a-max/n; a bare "a" is just the single value.
         end = hi if slash else start
     else:
-        raise fail(f"malformed value {item!r}")
+        raise fail(f"malformed value {_short(item)!r}")
 
     for value in (start, end):
         if not lo <= value <= hi:
@@ -200,8 +219,17 @@ class CronExpression:
         once-every-four-years schedule is found in a few thousand
         steps at most.
         """
-        if count < 1:
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
             raise CronError("count must be at least 1")
+        try:
+            return self._next_runs_inner(start, count)
+        except OverflowError:
+            raise CronError(
+                "no run time found before the maximum representable "
+                f"date (start {start.isoformat()})"
+            ) from None
+
+    def _next_runs_inner(self, start: datetime, count: int) -> list:
         # First candidate: the start of the minute after `start`.
         candidate = start.replace(second=0, microsecond=0) + timedelta(minutes=1)
         deadline_year = start.year + _SEARCH_YEARS
@@ -265,7 +293,8 @@ def parse(expression: str) -> CronExpression:
         if expanded is None:
             supported = ", ".join(sorted(ALIASES))
             raise CronError(
-                f"unsupported alias {text!r}; supported aliases: {supported}"
+                f"unsupported alias {_short(text)!r}; "
+                f"supported aliases: {supported}"
             )
         fields = tuple(expanded.split())
     else:
@@ -273,7 +302,7 @@ def parse(expression: str) -> CronExpression:
         if len(fields) != 5:
             raise CronError(
                 "expected 5 fields (minute hour day-of-month month "
-                f"day-of-week), got {len(fields)}: {expression!r}"
+                f"day-of-week), got {len(fields)}: {_short(expression)!r}"
             )
 
     parsed = [_parse_field(f, spec) for f, spec in zip(fields, _FIELD_SPECS)]
@@ -315,14 +344,21 @@ def _is_full(values: frozenset, lo: int, hi: int) -> bool:
     return values == frozenset(range(lo, hi + 1))
 
 
-def _step_of(values: frozenset, lo: int):
-    """Return n if values == {lo, lo+n, lo+2n, ...} with n > 1, else None."""
+def _step_of(values: frozenset, lo: int, hi: int):
+    """Return n if values is the full ``lo, lo+n, ...`` ladder to *hi*.
+
+    A truncated ladder such as ``0-30/15`` minutes ({0, 15, 30}) is
+    NOT "every 15 minutes" — :45 is missing — so the ladder must
+    reach the end of the field range.
+    """
     ordered = sorted(values)
     if len(ordered) < 2 or ordered[0] != lo:
         return None
     step = ordered[1] - ordered[0]
     if step <= 1:
         return None
+    if ordered[-1] + step <= hi:
+        return None  # truncated: another rung would still fit
     if ordered == list(range(lo, ordered[-1] + 1, step)):
         return step
     return None
@@ -447,8 +483,8 @@ def describe(expression, lang: str = "zh") -> str:
     minutes, hours = expr.minutes, expr.hours
     minute_full = _is_full(minutes, 0, 59)
     hour_full = _is_full(hours, 0, 23)
-    minute_step = _step_of(minutes, 0)
-    hour_step = _step_of(hours, 0)
+    minute_step = _step_of(minutes, 0, 59)
+    hour_step = _step_of(hours, 0, 23)
 
     def cap(text: str) -> str:
         return text if zh else text[0].upper() + text[1:]
@@ -515,7 +551,7 @@ def describe(expression, lang: str = "zh") -> str:
     # Fallback: readable field-by-field拼接 for complex combinations.
     def field_desc(values, lo, hi, unit_zh, unit_en):
         ordered = sorted(values)
-        step = _step_of(values, lo)
+        step = _step_of(values, lo, hi)
         if _is_full(values, lo, hi):
             return f"每{unit_zh}" if zh else f"every {unit_en}"
         if step:

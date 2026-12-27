@@ -128,6 +128,14 @@ class TestParseErrors(unittest.TestCase):
         self.assert_invalid("@reboot", "alias")
         self.assert_invalid("@every", "alias")
 
+    def test_huge_numbers_are_cron_errors_not_value_errors(self):
+        # Thousands of digits must not trip Python's int digit limit.
+        self.assert_invalid("9" * 5000 + " * * * *", "out of range")
+        self.assert_invalid("0-" + "9" * 5000 + " * * * *", "out of range")
+        # A huge step is valid and means "only the first value".
+        expr = parse("*/" + "9" * 5000 + " * * * *")
+        self.assertEqual(expr.minutes, frozenset({0}))
+
     def test_garbage(self):
         self.assert_invalid("hello world")
         self.assert_invalid("0 9 * * 1#2")

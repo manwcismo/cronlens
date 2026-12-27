@@ -159,9 +159,15 @@ class TestNextRuns(unittest.TestCase):
             len(next_runs("0 9 * * *", datetime(2026, 12, 26))), 5
         )
 
+    def test_beyond_max_date_is_cron_error(self):
+        with self.assertRaises(CronError):
+            next_runs("0 0 * * *", datetime(9999, 12, 31, 23, 59), 1)
+
     def test_bad_count(self):
         with self.assertRaises(CronError):
             next_runs("0 9 * * *", datetime(2026, 12, 26), 0)
+        with self.assertRaises(CronError):
+            next_runs("0 9 * * *", datetime(2026, 12, 26), "3")
 
 
 if __name__ == "__main__":

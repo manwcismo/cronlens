@@ -72,7 +72,7 @@
     <input type="text" id="expr" value="*/15 9-17 * * 1-5" spellcheck="false" autocomplete="off">
     <div class="presets" id="presets"></div>
     <p class="hint">支持 <code>*</code> <code>*/n</code> <code>a-b</code> <code>a-b/n</code> 逗号列表、
-      月份名 <code>JAN</code>–<code>DEC</code>、星期名 <code>MON</code>–<code>SUN</code>，
+      月份名 <code>JAN</code>–<code>DEC</code>、星期名 <code>SUN</code>–<code>SAT</code>、<code>a/n</code> 简写，
       以及 <code>@daily</code> 等别名。</p>
   </section>
 
@@ -136,8 +136,9 @@ function parseItem(item, name, lo, hi, fieldText) {
   if (base === "*") {
     start = lo; end = hi;
   } else if (base.includes("-")) {
-    const [a, b] = base.split("-");
-    if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) throw fail(`malformed range '${base}'`);
+    const parts = base.split("-");
+    const [a, b] = parts;
+    if (parts.length !== 2 || !/^\d+$/.test(a) || !/^\d+$/.test(b)) throw fail(`malformed range '${base}'`);
     start = parseInt(a, 10); end = parseInt(b, 10);
     if (start > end) throw fail(`range '${base}' starts after it ends (wrap-around ranges are not supported; use a list)`);
   } else if (/^\d+$/.test(base)) {
@@ -256,11 +257,13 @@ function isRange(set) {
   const a = sorted(set);
   return a.length > 1 && a.every((v, i) => v === a[0] + i);
 }
-function stepOf(set, lo) {
+function stepOf(set, lo, hi) {
   const a = sorted(set);
   if (a.length < 2 || a[0] !== lo) return null;
   const step = a[1] - a[0];
   if (step <= 1) return null;
+  // Truncated ladder (e.g. 0-30/15 minutes) is not "every 15 minutes".
+  if (a[a.length - 1] + step <= hi) return null;
   return a.every((v, i) => v === lo + i * step) ? step : null;
 }
 function pad(n) { return String(n).padStart(2, "0"); }
@@ -307,8 +310,8 @@ function describeZh(expr) {
   const daily = date === "每天";
   const minuteFull = isFull(expr.minutes, 0, 59);
   const hourFull = isFull(expr.hours, 0, 23);
-  const minuteStep = stepOf(expr.minutes, 0);
-  const hourStep = stepOf(expr.hours, 0);
+  const minuteStep = stepOf(expr.minutes, 0, 59);
+  const hourStep = stepOf(expr.hours, 0, 23);
 
   if (hourFull && (minuteFull || minuteStep)) {
     const core = minuteFull ? "每分钟" : `每 ${minuteStep} 分钟`;
@@ -339,7 +342,7 @@ function describeZh(expr) {
   }
   const fieldDesc = (set, lo, hi, unit) => {
     const a = sorted(set);
-    const step = stepOf(set, lo);
+    const step = stepOf(set, lo, hi);
     if (isFull(set, lo, hi)) return `每${unit}`;
     if (step) return `每 ${step} ${unit}`;
     if (isRange(set)) return `${unit} ${a[0]}–${a[a.length - 1]}`;
@@ -384,6 +387,7 @@ function update() {
   const now = new Date();
   nowEl.textContent = `当前时间：${formatDate(now)}:${pad(now.getSeconds())}`;
   runsEl.replaceChildren();
+  descEl.hidden = true;
   try {
     const expr = parseCron(input.value);
     descEl.textContent = describeZh(expr);
@@ -401,7 +405,8 @@ function update() {
       runsEl.appendChild(tr);
     });
   } catch (err) {
-    descEl.hidden = true;
+    // Keep the description if parsing succeeded (e.g. an impossible
+    // date like Feb 30 still deserves its translation).
     errorEl.hidden = false;
     errorEl.textContent = `⚠ ${err.message}`;
   }

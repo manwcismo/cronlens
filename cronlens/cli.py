@@ -6,6 +6,7 @@ import argparse
 import sys
 from datetime import datetime
 
+from . import __version__
 from .core import CronError, describe, parse
 
 _ZH_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
@@ -37,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "expression",
         help='cron expression, e.g. "*/15 9-17 * * 1-5" or "@daily"',
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"cronlens {__version__}"
     )
     parser.add_argument(
         "--next",
@@ -86,18 +90,18 @@ def main(argv=None) -> int:
         print("error: --next must be at least 1", file=sys.stderr)
         return 2
 
+    print(f"表达式 / Expression: {args.expression}")
+    if args.lang in ("zh", "both"):
+        print(f"中文: {describe(expr, 'zh')}")
+    if args.lang in ("en", "both"):
+        print(f"English: {describe(expr, 'en')}")
+
     try:
         start = _parse_from(args.start) if args.start else datetime.now()
         runs = expr.next_runs(start, args.next)
     except CronError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-
-    print(f"表达式 / Expression: {args.expression}")
-    if args.lang in ("zh", "both"):
-        print(f"中文: {describe(expr, 'zh')}")
-    if args.lang in ("en", "both"):
-        print(f"English: {describe(expr, 'en')}")
 
     if args.lang == "en":
         print(f"Next {len(runs)} run(s) after {start:%Y-%m-%d %H:%M:%S}:")

@@ -54,13 +54,20 @@ English: Every 15 minutes, 09:00–17:59, every Monday through Friday
 | `--next N` | 显示接下来 N 次运行（默认 5）/ show N upcoming runs (default 5) |
 | `--lang zh\|en\|both` | 描述语言（默认 both）/ description language (default both) |
 | `--validate` | 只校验，退出码 0 = 有效、1 = 无效 / validate only; exit 0 = valid, 1 = invalid |
-| `--from ISO` | 起点时间，如 `2026-12-26T10:00:00`（默认现在）/ start time (default: now) |
+| `--from ISO` | 起点时间，如 `2026-12-26T10:00:00`，也接受 `2026-12-26`、`...Z`（默认现在）/ start time (default: now) |
+| `--version` | 打印版本 / print version |
 
 ```bash
 cronlens "@daily" --validate        # valid / 有效: @daily  (exit 0)
 cronlens "61 * * * *" --validate    # invalid / 无效: ...   (exit 1)
 cronlens "30 9 * * MON-FRI" --next 3 --lang zh
+cronlens "0 0 30 2 *"               # 描述照常打印，但无下次运行，exit 1
 ```
+
+退出码：0 = 成功（或 `--validate` 有效）；1 = 表达式无效 / `--from`
+无效 / 10 年内无下次运行；2 = 参数错误（如 `--next 0`）。
+Exit codes: 0 = ok, 1 = invalid expression / bad `--from` / no run
+within 10 years, 2 = bad option value.
 
 ## Python 库 / Library API
 
